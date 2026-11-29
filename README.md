@@ -126,6 +126,8 @@ For interviews and podcasts, your Agent can associate voices with people using s
 
 Copy it to your Agent (Claude Code, Codex, Cursor, DeepSeek Harness, …). It will download the package, verify the checksums, and install — it never pipes the download straight into a shell.
 
+The downloadable **App 0.2.0 is now Developer ID signed and Apple-notarized**, with its ticket stapled. Download the ZIP, checksums and manifest together from the [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0). Existing installs use `--replace-app` for a backed-up replacement. The standalone CLI remains 0.2.2.
+
 ### Three tiers (you pick during install)
 
 | Tier | Includes | Footprint | Best for |

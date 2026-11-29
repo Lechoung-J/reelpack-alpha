@@ -124,6 +124,8 @@ Reelpack 不想再做"一段 AI 摘要"——那还是隔着一层。
 
 复制给你的 Agent（Claude Code、Codex、Cursor、DeepSeek Harness 等），它会下载安装包、核对校验文件、再装到你的机器上——不会把下载内容直接管道执行。
 
+**App 0.2.0 已完成 Developer ID 签名与 Apple 公证，票据已附加。** 请从 [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0) 重新下载 ZIP、校验文件和清单。替换旧安装时加 `--replace-app`，安装器会先备份。独立 CLI 保持 0.2.2。
+
 ### 三档（安装时会让你选）
 
 | 档位 | 含什么 | 占用 | 适合 |
