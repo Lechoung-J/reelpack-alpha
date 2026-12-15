@@ -64,7 +64,7 @@ class InstallerTierTests(unittest.TestCase):
         match = re.search(r'^PRODUCT_VERSION="([^"]+)"', installer_text, re.MULTILINE)
         self.assertIsNotNone(match, "install.sh must define PRODUCT_VERSION")
         self.assertEqual(match.group(1), "0.2.0")
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "0.2.2")
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), "0.2.3")
 
     def test_missing_model_guidance_has_size_quality_and_no_silent_download(self):
         result = run_installer("--dry-run", "--non-interactive")

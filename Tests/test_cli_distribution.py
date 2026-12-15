@@ -49,9 +49,9 @@ class DistributionTests(unittest.TestCase):
             'Core/pipeline_state.py', 'SKILL.md', 'LICENSE', 'third_party/rea-video/LICENSE',
             'third_party/rea-video/NOTICE', 'Core/constraints-transnet.txt']}
         files.update({'Core/' + spec[0]: b'package==1\n' for spec in self.module.ENVIRONMENTS.values()})
-        files['VERSION'] = b'0.2.2\n'
+        files['VERSION'] = b'0.2.3\n'
         files['SKILL.md'] = f'# CLI skill {self.counter}\n'.encode()
-        info = {'schema_version': 1, 'product': 'Reelpack CLI', 'version': '0.2.2', 'architecture': 'arm64',
+        info = {'schema_version': 1, 'product': 'Reelpack CLI', 'version': '0.2.3', 'architecture': 'arm64',
                 'source_commit': 'a' * 40, 'source_dirty': False}
         files['release-info.json'] = json.dumps(info).encode()
         records = {name: {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
@@ -63,7 +63,7 @@ class DistributionTests(unittest.TestCase):
         archive = self.root / f'fixture-{self.counter}.zip'
         with zipfile.ZipFile(archive, 'w') as zipped:
             for name, data in files.items():
-                member = zipfile.ZipInfo('Reelpack-CLI-0.2.2-arm64/' + name)
+                member = zipfile.ZipInfo('Reelpack-CLI-0.2.3-arm64/' + name)
                 member.create_system = 3
                 member.external_attr = (stat.S_IFREG | (0o755 if name.startswith(('bin/', 'Tools/')) else 0o644)) << 16
                 zipped.writestr(member, data)
@@ -82,6 +82,40 @@ class DistributionTests(unittest.TestCase):
              patch.object(self.module, 'check_runtime', side_effect=runtime_error) as check, patch('sys.stdout', new=io.StringIO()):
             self.module.main()
         return check
+
+    def test_upgrade_from_previous_cli_version_and_rollback_to_previous_version(self):
+        # Seed a verified 0.2.2 installation, upgrade to 0.2.3, then roll back to 0.2.2.
+        old_files = {name: b'old-resource\n' for name in [
+            'bin/reelpack-cli', 'Tools/macos_ocr/macos_ocr', 'Core/core.py', 'Core/agent_entry.py',
+            'Core/pipeline_state.py', 'SKILL.md', 'LICENSE', 'third_party/rea-video/LICENSE',
+            'third_party/rea-video/NOTICE', 'Core/constraints-transnet.txt']}
+        old_files.update({'Core/' + spec[0]: b'package==1\n' for spec in self.module.ENVIRONMENTS.values()})
+        old_files['VERSION'] = b'0.2.2\n'
+        old_info = {'schema_version': 1, 'product': 'Reelpack CLI', 'version': '0.2.2', 'architecture': 'arm64',
+                    'source_commit': 'b' * 40, 'source_dirty': False}
+        old_files['release-info.json'] = json.dumps(old_info).encode()
+        old_records = {name: {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
+                              'mode': 0o755 if name.startswith(('bin/', 'Tools/')) else 0o644}
+                       for name, data in old_files.items()}
+        old_manifest = json.dumps({**old_info, 'files': old_records}).encode()
+        old_manifest_sha = hashlib.sha256(old_manifest).hexdigest()
+        old_dir = self.prefix / 'versions' / f'0.2.2-{old_manifest_sha}'
+        for rel, data in {**old_files, 'manifest.json': old_manifest}.items():
+            dest = old_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            dest.chmod(0o755 if rel.startswith(('bin/', 'Tools/')) else 0o644)
+        (self.prefix / 'installs').mkdir(parents=True, exist_ok=True)
+        (self.prefix / 'installs' / f'{old_dir.name}.json').write_text(json.dumps({
+            'managed_by': 'reelpack-cli-install', 'manifest_sha256': old_manifest_sha,
+            'archive_sha256': 'c' * 64, 'runtime': str(self.runtime),
+        }))
+        (self.prefix / 'current').symlink_to(Path('versions') / old_dir.name)
+        new_archive, new_checksum = self.archive()
+        self.install(new_archive, new_checksum)
+        self.assertTrue((self.prefix / 'current').readlink().name.startswith('0.2.3-'))
+        self.install(extra=['--rollback', old_dir.name])
+        self.assertEqual((self.prefix / 'current').readlink().name, old_dir.name)
 
     def test_fresh_repeat_upgrade_and_rollback_with_spaces(self):
         archive, checksum = self.archive()
@@ -138,7 +172,7 @@ class DistributionTests(unittest.TestCase):
         self.assertFalse((self.home / '.local/bin/reelpack').exists())
         self.install(archive, checksum)
         for directory in ('.dsh', '.claude', '.agents', '.cursor'):
-            self.assertIn('0.2.2', (self.home / directory / 'skills/reelpack/SKILL.md').read_text())
+            self.assertIn('0.2.3', (self.home / directory / 'skills/reelpack/SKILL.md').read_text())
         # A second release preserves backups and updates managed skills.
         second, second_hash = self.archive()
         self.install(second, second_hash)
@@ -157,10 +191,10 @@ class DistributionTests(unittest.TestCase):
     def test_paths_links_and_duplicate_members_rejected(self):
         archive, _ = self.archive()
         attacks = [('../escape', stat.S_IFREG), ('/absolute', stat.S_IFREG),
-                   ('Reelpack-CLI-0.2.2-arm64/../../escape', stat.S_IFREG),
-                   ('Reelpack-CLI-0.2.2-arm64/link', stat.S_IFLNK),
-                   ('Reelpack-CLI-0.2.2-arm64/fifo', stat.S_IFIFO),
-                   ('Reelpack-CLI-0.2.2-arm64/CORE/core.py', stat.S_IFREG)]
+                   ('Reelpack-CLI-0.2.3-arm64/../../escape', stat.S_IFREG),
+                   ('Reelpack-CLI-0.2.3-arm64/link', stat.S_IFLNK),
+                   ('Reelpack-CLI-0.2.3-arm64/fifo', stat.S_IFIFO),
+                   ('Reelpack-CLI-0.2.3-arm64/CORE/core.py', stat.S_IFREG)]
         for index, (name, kind) in enumerate(attacks):
             with self.subTest(name=name):
                 bad = self.root / f'bad-{index}.zip'
@@ -276,7 +310,7 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_new_analysis_provenance_and_read_time_preservation(self):
         analysis = empty_analysis('asset_fixture', {})
-        self.assertEqual(analysis['engine']['version'], '0.2.2')
+        self.assertEqual(analysis['engine']['version'], '0.2.3')
         self.assertEqual(analysis['engine']['source_revision'], 'unknown')
         self.assertNotIn('/Users/', json.dumps(analysis['engine']))
         old = {'asset_id': 'asset_old', 'engine': {'version': '0.2.0'}}

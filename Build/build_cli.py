@@ -55,8 +55,8 @@ def main():
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         parser.error('build on a native Apple Silicon macOS host')
     version = (ROOT / 'VERSION').read_text().strip()
-    if version != '0.2.2':
-        parser.error('VERSION must be 0.2.2')
+    if version != '0.2.3':
+        parser.error('VERSION must be 0.2.3')
     folder = args.output_dir.expanduser().resolve()
     if folder == ROOT or ROOT in folder.parents or folder.exists():
         parser.error('choose a new output directory outside the source checkout')
@@ -69,8 +69,8 @@ def main():
     flags = ['-Xswiftc', '-file-prefix-map', '-Xswiftc', mapping,
              '-Xswiftc', '-debug-prefix-map', '-Xswiftc', mapping,
              '-Xcc', '-ffile-prefix-map=' + mapping]
-    run(['swift', 'build', '-c', 'release', '--arch', args.arch, '--product', 'reelpack-cli', *flags])
-    output = run(['swift', 'build', '-c', 'release', '--arch', args.arch, '--show-bin-path', *flags],
+    run(['swift', 'build', '-c', 'release', '--only-use-versions-from-resolved-file', '--arch', args.arch, '--product', 'reelpack-cli', *flags])
+    output = run(['swift', 'build', '-c', 'release', '--only-use-versions-from-resolved-file', '--arch', args.arch, '--show-bin-path', *flags],
                  capture_output=True, text=True).stdout.strip()
     folder.mkdir(parents=True)
     package_name = f'Reelpack-CLI-{version}-{args.arch}'

@@ -9,12 +9,14 @@ resolved local path is only added to query responses at runtime.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -133,7 +135,10 @@ class AssetStore:
         """Register and archive a local media file, deduplicating exact bytes.
 
         A different transcode or crop has a different byte hash and therefore a
-        different asset_id.  The source file is never deleted or modified.
+        different asset_id. The source file is never deleted or modified.
+        Full 64-hex SHA-256 is verified before reusing an existing asset; if a
+        24-hex prefix collision ever occurs, a full-hash asset_id is allocated
+        instead of overwriting or merging distinct files.
         """
         source = Path(source_path).expanduser().resolve()
         if not source.is_file():
@@ -143,86 +148,142 @@ class AssetStore:
         except OSError as exc:
             raise AssetStoreError(f"无法读取媒体文件大小: {source}") from exc
         content_sha256 = sha256_file(source)
-        asset_id = asset_id_for_hash(content_sha256)
-        index = self._load_index()
-        existing = index["assets"].get(asset_id)
-        package_dir = self._package_dir(asset_id)
-        package_dir.mkdir(parents=True, exist_ok=True)
+        default_asset_id = asset_id_for_hash(content_sha256)
 
-        if existing:
-            asset = self._read_json(self._asset_path(asset_id), "asset")
-            relative_media = asset.get("media", {}).get("relative_path")
-            if not relative_media:
-                raise AssetStoreError(f"资产缺少媒体相对路径: {asset_id}")
-            media_path = _safe_relative_path(self.root, relative_media)
-            if not media_path.exists():
+        import_lock = self.root / ".index.lock"
+        if import_lock.is_symlink():
+            raise AssetStoreError(f"资产导入锁为符号链接，拒绝写入: {import_lock}")
+        lock_fd = os.open(import_lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        prefix_collision_avoided = False
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            index = self._load_index()
+
+            # 1. Exact lookup by full 64-hex content_sha256 across the index.
+            asset_id = None
+            existing = None
+            for cand_id, cand_rec in index["assets"].items():
+                if isinstance(cand_rec, dict) and cand_rec.get("content_sha256") == content_sha256:
+                    asset_id = cand_id
+                    existing = cand_rec
+                    break
+
+            # 2. Check the default 24-hex id for legacy entries or prefix collision.
+            if existing is None:
+                slot = index["assets"].get(default_asset_id)
+                if slot is not None:
+                    slot_sha = slot.get("content_sha256") if isinstance(slot, dict) else None
+                    if slot_sha is None and self._asset_path(default_asset_id).is_file():
+                        slot_asset = self._read_json(self._asset_path(default_asset_id), "asset")
+                        slot_sha = (slot_asset.get("content") or {}).get("sha256")
+                    if slot_sha == content_sha256:
+                        asset_id = default_asset_id
+                        existing = slot
+                    else:
+                        # 24-hex prefix collision with a DIFFERENT full SHA-256: allocate full-hash id.
+                        asset_id = f"asset_{content_sha256}"
+                        prefix_collision_avoided = True
+                else:
+                    asset_id = default_asset_id
+
+            assert asset_id is not None
+            package_dir = self._package_dir(asset_id)
+            package_dir.mkdir(parents=True, exist_ok=True)
+
+            if existing is not None:
+                asset = self._read_json(self._asset_path(asset_id), "asset")
+                stored_sha = (asset.get("content") or {}).get("sha256")
+                if stored_sha and stored_sha != content_sha256:
+                    # Disk asset.json disagrees with index: avoid overwriting distinct bytes.
+                    asset_id = f"asset_{content_sha256}"
+                    prefix_collision_avoided = True
+                    package_dir = self._package_dir(asset_id)
+                    package_dir.mkdir(parents=True, exist_ok=True)
+                    existing = None
+
+            if existing is not None:
+                relative_media = asset.get("media", {}).get("relative_path")
+                if not relative_media:
+                    raise AssetStoreError(f"资产缺少媒体相对路径: {asset_id}")
+                media_path = _safe_relative_path(self.root, relative_media)
+                if not media_path.exists():
+                    usage = shutil.disk_usage(self.root)
+                    if size > usage.free:
+                        raise AssetStoreError(f"空间不足，无法恢复媒体（需要 {size} bytes，可用 {usage.free} bytes）")
+                    self._copy_and_verify(source, media_path, content_sha256)
+                is_new = False
+            else:
+                filename = _safe_filename(source.name, fallback=f"{asset_id}.media")
+                relative_media = str(Path("media") / "originals" / asset_id / filename)
+                media_path = _safe_relative_path(self.root, relative_media)
                 usage = shutil.disk_usage(self.root)
                 if size > usage.free:
-                    raise AssetStoreError(f"空间不足，无法恢复媒体（需要 {size} bytes，可用 {usage.free} bytes）")
+                    raise AssetStoreError(f"空间不足，无法归档媒体（需要 {size} bytes，可用 {usage.free} bytes）")
                 self._copy_and_verify(source, media_path, content_sha256)
-            is_new = False
-        else:
-            filename = _safe_filename(source.name, fallback=f"{asset_id}.media")
-            relative_media = str(Path("media") / "originals" / asset_id / filename)
-            media_path = _safe_relative_path(self.root, relative_media)
-            usage = shutil.disk_usage(self.root)
-            if size > usage.free:
-                raise AssetStoreError(f"空间不足，无法归档媒体（需要 {size} bytes，可用 {usage.free} bytes）")
-            self._copy_and_verify(source, media_path, content_sha256)
-            asset = {
-                "schema_version": SCHEMA_VERSION,
-                "asset_id": asset_id,
-                "created_at": utc_now(),
-                "source": {
-                    "kind": "local_file",
-                    "display_name": source.name,
-                    "original_extension": source.suffix.lower(),
-                },
-                "content": {
-                    "sha256": content_sha256,
-                    "size_bytes": size,
-                },
-                "media": {
-                    "relative_path": relative_media,
-                    "status": "archived",
-                },
-                "analysis": {
-                    "status": "not_run",
-                    "analysis_version": ANALYSIS_VERSION,
-                },
-            }
-            _atomic_json_write(self._asset_path(asset_id), asset)
-            index["assets"][asset_id] = {
+                asset = {
+                    "schema_version": SCHEMA_VERSION,
+                    "asset_id": asset_id,
+                    "created_at": utc_now(),
+                    "source": {
+                        "kind": "local_file",
+                        "display_name": source.name,
+                        "original_extension": source.suffix.lower(),
+                    },
+                    "content": {
+                        "sha256": content_sha256,
+                        "size_bytes": size,
+                    },
+                    "media": {
+                        "relative_path": relative_media,
+                        "status": "archived",
+                    },
+                    "analysis": {
+                        "status": "not_run",
+                        "analysis_version": ANALYSIS_VERSION,
+                    },
+                }
+                _atomic_json_write(self._asset_path(asset_id), asset)
+                index["assets"][asset_id] = {
+                    "asset_id": asset_id,
+                    "content_sha256": content_sha256,
+                    "created_at": asset["created_at"],
+                    "package_relative_path": str(Path("packages") / asset_id),
+                }
+                _atomic_json_write(self.index_path, index)
+                is_new = True
+
+            analysis = self._read_json(self._analysis_path(asset_id), "analysis", optional=True)
+            if run_signature is not None:
+                from pipeline_state import reusable
+                complete = not force and reusable(analysis, run_signature)
+            else:
+                # Legacy inspection/import callers have no request options. This flag
+                # is never used by the pipeline without an explicit request signature.
+                complete = bool(analysis and analysis.get("status") == "complete") and not force
+            if complete:
+                desired_summary = {
+                    "status": analysis.get("status", "partial"),
+                    "analysis_version": analysis.get("analysis_version", ANALYSIS_VERSION),
+                }
+                current_summary = asset.get("analysis") or {}
+                if (
+                    current_summary.get("status") != desired_summary["status"]
+                    or current_summary.get("analysis_version") != desired_summary["analysis_version"]
+                ):
+                    asset["analysis"] = {**current_summary, **desired_summary}
+                    _atomic_json_write(self._asset_path(asset_id), asset)
+            return {
                 "asset_id": asset_id,
                 "content_sha256": content_sha256,
-                "created_at": asset["created_at"],
+                "is_new": is_new,
+                "analysis_complete": complete,
+                "prefix_collision_avoided": prefix_collision_avoided,
+                "media_path": str(media_path),
+                "package_dir": str(package_dir),
                 "package_relative_path": str(Path("packages") / asset_id),
             }
-            _atomic_json_write(self.index_path, index)
-            is_new = True
-
-        analysis = self._read_json(self._analysis_path(asset_id), "analysis", optional=True)
-        if run_signature is not None:
-            from pipeline_state import reusable
-            complete = not force and reusable(analysis, run_signature)
-        else:
-            # Legacy inspection/import callers have no request options. This flag
-            # is never used by the pipeline without an explicit request signature.
-            complete = bool(analysis and analysis.get("status") == "complete") and not force
-        if complete:
-            asset["analysis"] = {
-                "status": analysis.get("status", "partial"),
-                "analysis_version": analysis.get("analysis_version", ANALYSIS_VERSION),
-            }
-            _atomic_json_write(self._asset_path(asset_id), asset)
-        return {
-            "asset_id": asset_id,
-            "is_new": is_new,
-            "analysis_complete": complete,
-            "media_path": str(media_path),
-            "package_dir": str(package_dir),
-            "package_relative_path": str(Path("packages") / asset_id),
-        }
+        finally:
+            os.close(lock_fd)
 
     def save_analysis(self, asset_id: str, analysis: dict[str, Any]) -> dict[str, str]:
         """Persist a structured result and derive Markdown from the same data."""
@@ -266,10 +327,20 @@ class AssetStore:
             analysis = migrate_speakers(analysis)
         relative_media = asset.get("media", {}).get("relative_path")
         media_path = _safe_relative_path(self.root, relative_media) if relative_media else None
+        package_dir = self._package_dir(asset_id)
+        overview_runtime = None
+        try:
+            from global_board import load_valid_package_overview, resolve_overview_paths
+            overview_runtime = load_valid_package_overview(package_dir)
+            if overview_runtime is None and isinstance(analysis, dict) and isinstance(analysis.get("overview"), dict):
+                overview_runtime = resolve_overview_paths(analysis["overview"], package_dir)
+        except Exception:
+            overview_runtime = None
         result = {
             "schema_version": SCHEMA_VERSION,
             "asset": asset,
             "analysis": analysis,
+            "overview": overview_runtime,
             "paths": {
                 "package_relative": str(Path("packages") / asset_id),
                 "markdown_relative": str(Path("packages") / asset_id / "analysis.md"),
@@ -395,7 +466,7 @@ class AssetStore:
     @staticmethod
     def _copy_and_verify(source: Path, destination: Path, expected_sha256: str) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temp = destination.with_name(f".{destination.name}.copying")
+        temp = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.copying")
         try:
             shutil.copy2(source, temp)
             actual = sha256_file(temp)
@@ -439,6 +510,35 @@ class AssetStore:
         from readable_sections import rewrite_section, screen_text_section
         lines.extend(['', rewrite_section(transcript.get('rewrite')), '', screen_text_section(analysis.get('ocr')), ''])
         lines.extend(["", "## 镜头", "", "镜头分析状态: " + str((analysis.get("shots") or {}).get("status", "not_run")), ""])
+        overview = analysis.get("overview")
+        if isinstance(overview, dict):
+            counts = overview.get("counts") or {}
+            pages = overview.get("pages") or []
+            lines.extend([
+                "## 全片总览帧板（默认 1 FPS）",
+                "",
+                f"- 状态: `{overview.get('status', 'unknown')}` | 版本: `{overview.get('overview_version', '1fps-v1')}`"
+                f" | 计划 `{counts.get('planned', 0)}` / 解码唯一 `{counts.get('decoded_unique', 0)}`"
+                f" / 映射 `{counts.get('mapped', 0)}` / 入板 `{counts.get('in_boards', 0)}`",
+            ])
+            if overview.get("reason"):
+                lines.append(f"- 说明: {overview['reason']}")
+            if overview.get("metadata_relative_path"):
+                lines.append(f"- 元数据: `{overview['metadata_relative_path']}`")
+            whole = overview.get("whole_video_board")
+            if isinstance(whole, dict) and whole.get("relative_path"):
+                lines.append(f"- 全片单图: `{whole['relative_path']}`")
+            elif overview.get("whole_video_board_reason"):
+                lines.append(f"- 全片单图: 无（{overview['whole_video_board_reason']}）")
+            if pages:
+                lines.append(f"- 分页（共 {len(pages)} 页）:")
+                for page in pages:
+                    lines.append(
+                        f"  - 第 {page.get('page_index', '?')}/{page.get('page_count', len(pages))} 页: "
+                        f"`{page.get('relative_path', '?')}`"
+                        f"（{page.get('planned_start_seconds', '?')}s–{page.get('planned_end_seconds', '?')}s）"
+                    )
+            lines.append("")
         if (analysis.get("capabilities", {}).get("vision") or {}).get("status") != "complete":
             lines.extend(["本包无预生成镜头语义描述（vision 未运行或未完成）。请直接阅读 `evidence/*.jpg` 判断画面内容。", ""])
         shots = (analysis.get("shots") or {}).get("items") or []

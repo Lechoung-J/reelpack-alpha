@@ -278,6 +278,19 @@ def validate_analysis(value: dict[str, Any]) -> list[str]:
     for name, capability in (value.get("capabilities") or {}).items():
         if isinstance(capability, dict) and capability.get("status") not in VALID_CAPABILITY_STATUS:
             errors.append(f"capabilities.{name}.status 无效")
+    overview = value.get("overview")
+    if overview is not None:
+        if not isinstance(overview, dict):
+            errors.append("overview 必须是 object")
+        else:
+            if overview.get("status") not in VALID_CAPABILITY_STATUS:
+                errors.append(f"overview.status 必须是 {sorted(VALID_CAPABILITY_STATUS)} 之一")
+            pages = overview.get("pages")
+            if pages is not None and not isinstance(pages, list):
+                errors.append("overview.pages 必须是 array")
+            counts = overview.get("counts")
+            if counts is not None and not isinstance(counts, dict):
+                errors.append("overview.counts 必须是 object")
     return errors
 
 

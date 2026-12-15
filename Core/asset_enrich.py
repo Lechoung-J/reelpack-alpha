@@ -46,9 +46,38 @@ def review_times(start, end, padding=1.5, interval=.5, frames=None, duration=Non
     return [round(lo+i*interval, 6) for i in range(count)]
 
 
+_PTS_RE = re.compile(r"pts_time:([+-]?\d+(?:\.\d+)?)")
+_PTS_N0_RE = re.compile(r"\bn:\s*0\b[^\n]*?\bpts_time:([+-]?\d+(?:\.\d+)?)")
+
+
 def extract_frame(media, timestamp, target):
-    subprocess.run(['ffmpeg', '-nostdin', '-n', '-ss', str(timestamp), '-i', str(media),
-                    '-frames:v', '1', str(target)], check=True, capture_output=True)
+    completed = subprocess.run(
+        ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'info', '-n',
+         '-ss', str(max(0.0, float(timestamp))), '-i', str(media), '-copyts',
+         '-frames:v', '1', '-vf', 'showinfo', str(target)],
+        check=True, capture_output=True, text=True,
+    )
+    n0 = _PTS_N0_RE.search(completed.stderr or '')
+    if n0:
+        return round(float(n0.group(1)), 3)
+    matches = _PTS_RE.findall(completed.stderr or '')
+    return round(float(matches[0]), 3) if matches else None
+
+
+def _media_has_audio_stream(media) -> bool | None:
+    """Best-effort ffprobe check for audio streams; returns None if probe cannot run."""
+    try:
+        probe = subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', 'a:0',
+             '-show_entries', 'stream=codec_type', '-of', 'default=noprint_wrappers=1:nokey=1',
+             str(media)],
+            capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if probe.returncode != 0:
+        return None
+    return bool((probe.stdout or '').strip())
 
 
 def vision_ocr(path, binary=DEFAULT_OCR):
@@ -99,8 +128,20 @@ def enrich(store, asset_id, only=None, ocr=vision_ocr, summary=ollama_summary,
     if only == 'audio':
         return _enrich_audio(store, asset_id, music_backend=music_backend,
                             redraw_board=redraw_board, audio=audio)
+    if only == 'overview':
+        from global_board import ensure_package_overview
+        result = ensure_package_overview(store, asset_id, force=bool(redraw_board), _already_locked=True)
+        return {
+            'asset_id': asset_id,
+            'status': result.get('status', 'unknown'),
+            'changed': ['assets/overview'] if result.get('backfilled') else [],
+            'protected_sections_unchanged': True,
+            'reused': bool(result.get('reused')),
+            'backfilled': bool(result.get('backfilled')),
+            'results': {'overview': result},
+        }
     if only not in (None, 'ocr', 'summary'):
-        raise ValueError('only 必须是 audio、ocr 或 summary')
+        raise ValueError('only 必须是 audio、overview、ocr 或 summary')
     package = store.get_asset(asset_id)
     analysis = copy.deepcopy(package['analysis'])
     if analysis is None:
@@ -251,7 +292,7 @@ def compact_audio_result(result):
     return value
 
 
-def review(store, asset_id, start, end, output, padding=1.5, interval=.5, frames=None, ocr=vision_ocr):
+def review(store, asset_id, start, end, output, padding=1.5, interval=.5, frames=None, ocr=vision_ocr, *, skip_ocr=False):
     start, end = parse_interval(start, end)
     package = store.get_asset(asset_id)
     duration = (package.get('analysis') or {}).get('video', {}).get('duration_seconds')
@@ -264,25 +305,93 @@ def review(store, asset_id, start, end, output, padding=1.5, interval=.5, frames
         raise ValueError('回查输出必须在资产库之外，保证包只读')
     output.mkdir(parents=True, exist_ok=False)
     audio = output/'audio.wav'
-    subprocess.run(['ffmpeg', '-nostdin', '-n', '-ss', str(start), '-i', media, '-t', str(end-start),
-                    '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(audio)], check=True, capture_output=True)
+    audio_status = 'complete'
+    audio_reason = None
+    has_audio = _media_has_audio_stream(media)
+    if has_audio is False:
+        audio_status = 'no_audio_track'
+        audio_reason = '媒体无音轨，跳过音频提取'
+    else:
+        try:
+            subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-n', '-ss', str(start), '-i', media,
+                            '-t', str(end-start), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(audio)],
+                           check=True, capture_output=True)
+        except subprocess.CalledProcessError as exc:
+            audio.unlink(missing_ok=True)
+            err_text = (exc.stderr.decode('utf-8', errors='replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')).strip()
+            last_line = err_text.splitlines()[-1].strip() if err_text else ''
+            if 'does not contain any stream' in err_text.lower() or 'matches no streams' in err_text.lower():
+                audio_status = 'no_audio_track'
+                audio_reason = '媒体无音轨，跳过音频提取'
+            else:
+                audio_status = 'unavailable'
+                audio_reason = last_line or '音频提取失败'
+
+    evidence_frames = [
+        e for e in (package.get('analysis') or {}).get('evidence', [])
+        if isinstance(e, dict) and e.get('kind') in ('image', 'frame') and e.get('timestamp') is not None
+    ]
+
+    def nearest_evidence_ts(target):
+        if not evidence_frames:
+            return None
+        nearest = min(evidence_frames, key=lambda e: abs(float(e['timestamp']) - target))
+        return float(nearest['timestamp'])
+
     observations = []
     for i, t in enumerate(times):
         frame = output/f'frame_{i:04d}_{t:.3f}.jpg'
-        item = {'timestamp': t, 'path': str(frame), 'text': ''}
+        item = {
+            'timestamp': t,
+            'planned_timestamp': round(float(t), 3),
+            'actual_timestamp': None,
+            'evidence_timestamp': nearest_evidence_ts(t),
+            'path': str(frame),
+            'text': '',
+        }
         try:
-            extract_frame(media, t, frame)
-            item.update(status='complete', text=ocr(frame))
+            pts = extract_frame(media, t, frame)
+            if isinstance(pts, (int, float)) and not isinstance(pts, bool) and math.isfinite(float(pts)):
+                item['actual_timestamp'] = round(float(pts), 3)
+            text = '' if skip_ocr else ocr(frame)
+            item.update(status='complete', text=text)
         except Exception as exc:
             item.update(status='failed', reason=str(exc))
         observations.append(item)
-    result = {'asset_id': asset_id, 'range': [start, end], 'audio': str(audio),
+
+    board_path = None
+    succeeded_frames = [item for item in observations if item.get('status') == 'complete' and Path(item['path']).is_file()]
+    if succeeded_frames:
+        try:
+            from PIL import Image, ImageDraw, ImageOps
+            cols = min(4, max(1, len(succeeded_frames)))
+            rows = math.ceil(len(succeeded_frames) / cols)
+            board = Image.new('RGB', (cols * 320, rows * 200), '#151515')
+            draw = ImageDraw.Draw(board)
+            for idx, item in enumerate(succeeded_frames):
+                with Image.open(item['path']) as raw:
+                    tile = ImageOps.contain(raw.convert('RGB'), (320, 180))
+                x, y = (idx % cols) * 320, (idx // cols) * 200
+                board.paste(tile, (x + (320 - tile.width) // 2, y + (180 - tile.height) // 2))
+                act = item.get('actual_timestamp')
+                label = f"@{item['planned_timestamp']:.2f}s src:{act:.2f}s" if act is not None else f"@{item['planned_timestamp']:.2f}s"
+                draw.text((x + 5, y + 183), label, fill='white')
+            board_path = output / 'review-board.jpg'
+            board.save(board_path, quality=90)
+        except Exception:
+            board_path = None
+
+    result = {'asset_id': asset_id, 'range': [start, end],
+              'audio': str(audio) if audio_status == 'complete' else None,
+              'audio_status': audio_status, 'audio_reason': audio_reason,
+              'board_path': str(board_path) if board_path else None,
               'status': 'failed' if any(i['status']=='failed' for i in observations) else 'complete',
-              'sampling': {'timestamps': times, 'interval': interval, 'padding': padding if frames is None else frames*interval},
+              'sampling': {'timestamps': times, 'interval': interval, 'padding': padding if frames is None else frames*interval,
+                           'ocr_run': not skip_ocr},
               'items': observations, 'candidate_subtitles': [{'timestamp': i['timestamp'], 'text': i['text']}
                   for i in observations if i['text']], 'note': 'OCR 全画面文字候选，不是已确认字幕或转录修正'}
     _atomic_json_write(output/'review.json', result)
-    lines = [f'{asset_id} [{start}, {end}] status={result["status"]}', f'音频: {audio}', result['note']]
-    lines += [f'[{i["timestamp"]:.3f}s] {i["text"] or i.get("reason", "(无文字)")}' for i in observations]
+    lines = [f'{asset_id} [{start}, {end}] status={result["status"]}', f'音频: {audio if audio_status == "complete" else audio_reason}', result['note']]
+    lines += [f'[{i["planned_timestamp"]:.3f}s (src={i["actual_timestamp"]})] {i["text"] or i.get("reason", "(无文字)")}' for i in observations]
     (output/'review.txt').write_text('\n'.join(lines)+'\n', encoding='utf-8')
     return result

@@ -8,14 +8,14 @@
 
 ## 命令不存在时：先安装官方发行物
 
-本 Skill 对应 standalone CLI **0.2.2**。先用安装器打印的绝对命令运行 `--version`。需要下述预览、说话人、运动或补充文档能力时，请安装 [v0.2.2 CLI](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.2)。现有 App 下载仍为 0.2.0。不要用旧 App 安装器获取新 CLI 功能。
+本 Skill 对应 standalone CLI **0.2.3**。先用安装器打印的绝对命令运行 `--version`。需要下述 1 FPS 全片总览、跨会话资产发现与去重、说话人、运动或补充文档能力时，请安装 [v0.2.3 CLI](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.3)。现有 App 下载仍为 0.2.0。不要用旧 App 安装器获取新 CLI 功能。
 
-从同一版本下载 `install-cli.sh`、`install-cli.sh.sha256`、`Reelpack-CLI-0.2.2-arm64.zip` 和 ZIP 的 `.sha256`。保存并阅读脚本，核验后运行：
+从同一版本下载 `install-cli.sh`、`install-cli.sh.sha256`、`Reelpack-CLI-0.2.3-arm64.zip` 和 ZIP 的 `.sha256`。保存并阅读脚本，核验后运行：
 
 ```bash
 shasum -a 256 -c install-cli.sh.sha256
-shasum -a 256 -c Reelpack-CLI-0.2.2-arm64.zip.sha256
-bash install-cli.sh --archive Reelpack-CLI-0.2.2-arm64.zip --sha256 Reelpack-CLI-0.2.2-arm64.zip.sha256
+shasum -a 256 -c Reelpack-CLI-0.2.3-arm64.zip.sha256
+bash install-cli.sh --archive Reelpack-CLI-0.2.3-arm64.zip --sha256 Reelpack-CLI-0.2.3-arm64.zip.sha256
 "$HOME/.local/share/reelpack-cli/bin/reelpack" --version
 "$HOME/.local/share/reelpack-cli/bin/reelpack" --runtime-check
 ```
@@ -26,24 +26,31 @@ bash install-cli.sh --archive Reelpack-CLI-0.2.2-arm64.zip --sha256 Reelpack-CLI
 
 ## 怎么调
 ```bash
-reelpack "<本地视频文件>" --output-dir ~/Reelpack
-reelpack preview "<本地视频文件>" --output "<库外新目录>" --frames 16   # 分析前先看整片
-reelpack "<本地视频文件>" --output-dir ~/Reelpack --profile talk         # 看过预览后显式选画像
-reelpack query --output-dir ~/Reelpack "..."     # 查询已有资产库
+reelpack "<本地视频文件>" --output-dir ~/Reelpack                                 # 默认自带 1 FPS 全片总览
+reelpack preview "<本地视频文件>" --output "<库外新目录>"                          # 分析前先看默认每秒一帧全片总览
+reelpack "<本地视频文件>" --output-dir ~/Reelpack --profile talk                  # 看完总览后显式选画像
+reelpack query --output-dir ~/Reelpack "..."                                      # 查询已有资产库
 ```
 - 输入**必须是本地文件**（.mp4/.mov/.mkv）。
-- 产出：资产包（`analysis.json` / `analysis.md` / 证据帧 / 分镜板）。
+- 产出：资产包（`analysis.json` / `analysis.md` / `assets/overview/` 默认 1 FPS 全片总览拼板与分页 / 证据帧 / 分镜板）。
 - 默认保持 `--profile auto`、`--speakers off`、`--rewrite off`、摘要交由 Agent；显式选择才改变行为。
 
-### 先预览、再选画像、再分析
+### 先看 1 FPS 全片总览、再选画像、再按需局部加密细看
 
 分析前不需要 ASR、导入或模型：
 
 ```bash
-reelpack preview "/本地/视频 路径.mp4" --output "/tmp/reelpack-preview" --frames 16
+reelpack preview "/本地/视频 路径.mp4" --output "/tmp/reelpack-preview"
+# 显式调整间隔或兼容旧固定帧数模式（二者互斥）：
+reelpack preview "/本地/视频 路径.mp4" --output "/tmp/reelpack-preview-2s" --interval 2.0
+reelpack preview "/本地/视频 路径.mp4" --output "/tmp/reelpack-preview-16" --frames 16
 ```
 
-`preview` 只解码这一条本地视频，写 `preview-board.jpg` 与 `preview.json` 到指定新目录；输出目录必须非空可用且不与源视频/资产库重叠。返回 JSON 里有 `source`（实际媒体路径/大小）、`frames[]`（时间戳/序号）、`grid`（行列/瓦片尺寸/实际帧数）、`status` 和 `board.path`。它**不分类内容、不调用模型、不联网、不选画像、不创建资产库**。先打开帧板与 `preview.json`，确认画面里是口播、访谈、播客还是快节奏广告，再决定是否指定画像：
+`preview` 与普通完整分析默认都按 **1 秒一次（`t = 0, 1, 2, … < duration`）**独立覆盖全片，不依赖镜头切点，不做视觉相似度过滤，也不把总览帧送入 OCR 或视觉模型。超过单页容量（默认 60 帧/页）时自动输出清晰分页（`*_p001.jpg`, `*_p002.jpg`, …）与完整索引，不缩减采样总数，不再受旧 16/24 帧封顶限制。
+
+**阅读顺序要求**：无论是 `preview` 还是完整分析产出的 `assets/overview/`，你（Agent）必须**先实际打开全部总览分页**（按 `pages[]` 顺序看完首/中/尾每一页），再对视频结构、转场、MG 动画、重复画面或画像选择下判断；不要只看第一页或只看文字就代替看画面。总览只是每秒一帧的粗览入口；若一秒内有快切、细字或动作需要细看，再用下方 `frames --interval` / `review --interval` 按 0.25s 或 0.1s 级局部补取，不设固定三帧配额。
+
+`preview` 只解码这一条本地视频，写拼板图与 `preview.json` 到指定库外新目录；输出目录必须为空或不存在且不与源视频/资产库重叠。返回 JSON 里有 `source`、`overview_version`、`sampling`、`counts`（计划/解码唯一/映射/复用/缺口计数）、`pages[]`（各页路径与时间范围）、`frames[]`（区分 `planned_timestamp` 与真实解码 `actual_timestamp`）、`gaps[]` 和 `board.path`。它**不分类内容、不调用模型、不联网、不选画像、不创建资产库**。先打开全部总览页与元数据，再决定是否指定画像：
 
 | 画像 | 含义（只影响 OCR 粗扫/加密采样） |
 |---|---|
@@ -52,7 +59,7 @@ reelpack preview "/本地/视频 路径.mp4" --output "/tmp/reelpack-preview" --
 | `talk` | 口播/对话：30 秒粗扫 + 触发 |
 | `podcast` | 长播客：60 秒粗扫 + 触发 |
 
-画面判断由你（Agent）做，不要用引擎阈值假装语义分类。画像参与运行签名：同一文件换一个显式画像会重新分析，不会复用旧 OCR 结果。0.2.2 使用新的流水线签名，首次分析会重算旧版本结果；同版本默认 `auto` 可复用成功缓存。
+画面判断由你（Agent）做，不要用引擎阈值假装语义分类。画像参与运行签名：同一文件换一个显式画像会重新分析，不会复用旧 OCR 结果。0.2.3 延续 `0.2.2` 流水线签名，已有 0.2.2 成功包可直接复用核心分析并仅补齐 1 FPS 总览；旧 0.2.0 结果首次分析仍会重算。
 
 分析示例：
 
@@ -69,6 +76,39 @@ reelpack "/本地/视频 路径.mp4" --output-dir ~/Reelpack --profile talk
 默认 `--rewrite off`，引擎不做语义整理；仅显式 `--rewrite short`（中等强度）或 `--rewrite film`（保守）时开启，不自动判内容类别。默认本地文字模型`qwen2.5:7b`未准备时跳过并保留原文；可用`--rewrite-model <已备模型>`指定，不能静默下载。`--cloud`会发送转录/OCR文本给配置的云端服务。
 
 回答时同时读原始转录、整理稿及`transcript.rewrite.edits`。OCR字幕也可能错，不能当绝对真值；整理后的名词、数字、观点必须可回查，模型成功输出不等于内容一定正确。原始段落与时标始终保留，用户要原文时直接给原文，不拿整理稿冒充原话。Markdown「画面文字」章节与语音分开，未识别到文字不等于识别失败。缓存包整理不可用时，准备模型后显式`--force`刷新。
+
+## 跨会话资产发现与去重（下载或分析前先查）
+
+同一条链接或同一个视频文件再次出现时，**先查本地已有资产，避免重复下载、重复分析和重复建包**：
+
+```bash
+# 1. 收到链接时，先在下载前查本地来源登记（只读，不联网、不建库）：
+reelpack lookup --url "<原始链接>"
+
+# 2. 收到本地文件时，按完整 SHA-256 跨已登记库查（改名/换路径也能命中）：
+reelpack lookup --file "<本地视频路径>"
+
+# 3. 按 asset_id、完整 SHA-256 或短哈希前缀检索（短前缀冲突会显式报告，不误合并）：
+reelpack lookup --id "<短哈希或asset_id>"
+
+# 4. 查看当前持久默认库、历史资产列表与健康校验：
+reelpack library info
+reelpack library history "<可选关键词/URL/短ID>"
+reelpack library set-default ~/Reelpack                 # 持久化默认输出/资产库
+reelpack library register /旧路径/Reelpack               # 原地登记旧库，不搬迁不删除
+reelpack library verify --library-root <库>             # 核验包/媒体/索引；损坏时可 --rebuild-index
+
+# 5. 下载并分析新视频时顺带登记来源 URL（自动剥离鉴权/私密/追踪参数）：
+reelpack "<本地视频路径>" --source-url "<页面或直链 URL>"
+# 或对已有资产显式登记主链接与短链/直链别名（若来源内容已变，显式加 --refresh 才更新）：
+reelpack register-source --url "<主 URL>" --asset-id <asset_id> --alias "<短链或直链>"
+```
+
+**复用与去重规则**：
+- 命中已登记且核验通过的资产时，**直接打开原包与总览帧板作答**，并明确告诉用户「已找回之前结果」及实际库位置；不要另建一份按日期/会话分隔的重复输出包。
+- 若旧包只缺新版 1 FPS 总览，直接补齐总览（`reelpack enrich <asset_id> --only overview` 或再次运行自动补齐），不重算旧转录/OCR/镜头/音频，也不修改旧 `analysis.json` 或 `supplements/`。
+- 不同字节的转码、裁切或更新版本即使链接或短前缀相同，也会按完整 64 位 SHA-256 区分，绝不静默覆盖旧包。
+- 仅在用户明确需要独立副本时使用 `--isolate`；需要刷新同链接的新版本绑定时显式使用 `--refresh` / `--refresh-source`。
 
 ## 当用户给的是链接 / 网页 / 社交平台内容（重要）
 **Reelpack 只吃本地文件。它不会替你抓取网页、解析平台链接，也不规避任何平台限制。**
@@ -174,11 +214,17 @@ reelpack frames <asset_id> --start 10 --end 13 --view overview --grid 9 --librar
 # montage 是同义命令，按镜头取已有帧：
 reelpack montage <asset_id> --shot <shot_id> --library-root <库根>
 
-# 需要更清楚的指定时间点时，从归档原片按需提取；读取返回结果中的 source/绝对路径确认是否成功。
+# 需要更清楚的指定时间点时，从归档原片按需提取；读取返回结果中的 source/绝对路径与 planned/actual/evidence 时标。
 reelpack frames <asset_id> --start 10 --end 13 --view detail --timestamp 11.2 --full-res --library-root <库根>
 
-# 需要连续帧时回查一个小区间。此接口还会导出该段音频并尝试 OCR；输出须为库外新目录。
-reelpack review <asset_id> --start 10 --end 13 --interval 0.25 --padding 0 --output "<库外新目录>" --library-root <库根>
+# 一秒内快切/MG 细看：按 0.25s 或 0.1s 间隔从归档原片只读加密取帧（不修改分析与注释）。
+reelpack frames <asset_id> --start 10 --end 11 --interval 0.1 --library-root <库根>
+
+# 需要连续帧与音频/OCR 回查时，写到库外新目录（纯视觉细看可加 --no-ocr）：
+reelpack review <asset_id> --start 10 --end 11 --interval 0.1 --padding 0 --output "<库外新目录>" --library-root <库根>
+
+# 已有旧包缺少默认 1 FPS 总览时，只补总览不重算 ASR/OCR/镜头/音频：
+reelpack enrich <asset_id> --only overview --output-dir <原输出目录>
 
 # 显式测量一个时间范围的画面运动（平移/缩放/旋转证据）；--start/--end 必填。
 reelpack motion <asset_id> --start 10 --end 12 --sample-fps 8 --library-root <库根>

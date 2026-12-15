@@ -725,7 +725,47 @@ def format_transcript_paragraphs(transcript):
             merged.append(paragraph)
     return "\n\n".join(merged)
 
-def output_markdown(summary: str, transcript: str, video_path: str, output_dir: str, has_audio: bool = True, *, original=None, rewrite=None, ocr=None) -> str:
+def _format_overview_markdown_section(overview: dict | None) -> str:
+    if not isinstance(overview, dict):
+        return ""
+    status = overview.get("status", "not_run")
+    sampling = overview.get("sampling") or {}
+    counts = overview.get("counts") or {}
+    pages = overview.get("pages") or []
+    lines = ["## 全片总览帧板（默认 1 FPS）", ""]
+    lines.append(
+        f"- 状态: `{status}` | 版本: `{overview.get('overview_version', '1fps-v1')}`"
+        f" | 采样间隔: `{sampling.get('interval_seconds', 1.0)}s`"
+    )
+    if counts:
+        lines.append(
+            f"- 采样计数: 计划 `{counts.get('planned', 0)}` / 解码唯一帧 `{counts.get('decoded_unique', 0)}`"
+            f" / 映射 `{counts.get('mapped', 0)}` / 入板 `{counts.get('in_boards', 0)}`"
+            f" / 复用源帧 `{counts.get('reused_source_frames', 0)}`"
+            f" / 缺口 `{counts.get('missing', 0) + counts.get('failed', 0)}`"
+        )
+    if overview.get("reason"):
+        lines.append(f"- 说明: {overview['reason']}")
+    if overview.get("metadata_relative_path"):
+        lines.append(f"- 元数据: `{overview['metadata_relative_path']}`")
+    whole = overview.get("whole_video_board")
+    if isinstance(whole, dict) and whole.get("relative_path"):
+        lines.append(f"- 全片单图: `{whole['relative_path']}`（{whole.get('frame_count', '?')} 帧）")
+    elif overview.get("whole_video_board_reason"):
+        lines.append(f"- 全片单图: 无（{overview['whole_video_board_reason']}）")
+    if pages:
+        lines.append(f"- 分页（共 {len(pages)} 页，Agent 须逐页查看后再判断画面内容）:")
+        for page in pages:
+            rel = page.get("relative_path") or page.get("path") or "?"
+            lines.append(
+                f"  - 第 {page.get('page_index', '?')}/{page.get('page_count', len(pages))} 页: `{rel}`"
+                f"（帧 #{page.get('frame_index_start', 0) + 1}–#{page.get('frame_index_end', 0) + 1},"
+                f" 计划 {page.get('planned_start_seconds', '?')}s–{page.get('planned_end_seconds', '?')}s）"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def output_markdown(summary: str, transcript: str, video_path: str, output_dir: str, has_audio: bool = True, *, original=None, rewrite=None, ocr=None, overview=None) -> str:
     emit_progress("output", 95, "正在输出 Markdown...")
 
     out_dir = Path(output_dir).expanduser().resolve()
@@ -750,13 +790,18 @@ def output_markdown(summary: str, transcript: str, video_path: str, output_dir: 
 {summary}
 {audio_section}
 """
+    overview_section = _format_overview_markdown_section(overview)
     if original is not None:
         from readable_sections import rewrite_section, screen_text_section
-        content = (f'# {video_name}\n\n## 视频摘要\n\n{summary}\n\n## 原始转录\n\n'
+        content = (f'# {video_name}\n\n## 视频摘要\n\n{summary}\n\n'
+                   + (overview_section + '\n' if overview_section else '')
+                   + '## 原始转录\n\n'
                    + (str(original) if original else '（未检出语音／无音轨）') + '\n\n'
                    + rewrite_section(rewrite) + '\n\n' + screen_text_section(ocr) + '\n')
     else:
         from readable_sections import screen_text_section
+        if overview_section:
+            content += '\n' + overview_section
         content += '\n' + screen_text_section(ocr) + '\n'
     md_path.write_text(content, encoding="utf-8")
     return str(md_path)
@@ -901,12 +946,63 @@ def _existing_frame_board(archive) -> str | None:
     package_dir = (archive or {}).get("package_dir") if isinstance(archive, dict) else None
     if not package_dir:
         return None
-    try:
-        if (Path(package_dir) / "assets" / "frame-board.jpg").is_file():
-            return "assets/frame-board.jpg"
-    except OSError:
-        return None
+    pkg = Path(package_dir)
+    for rel in (
+        "assets/overview/overview-board.jpg",
+        "assets/overview/overview-board_p001.jpg",
+        "assets/frame-board.jpg",
+    ):
+        try:
+            if (pkg / rel).is_file():
+                return rel
+        except OSError:
+            continue
     return None
+
+
+def _build_package_overview(video_path: str, package_dir: Path) -> dict:
+    from global_board import build_package_overview
+    return build_package_overview(video_path, package_dir)
+
+
+def _ensure_package_overview(store: AssetStore, asset_id: str, *, media_path: str | Path | None = None) -> dict:
+    from global_board import ensure_package_overview
+    return ensure_package_overview(store, asset_id, media_path=media_path)
+
+
+def _overview_output_fields(overview: dict | None, package_dir: Path) -> dict:
+    if not isinstance(overview, dict):
+        return {}
+    from global_board import resolve_overview_paths
+    resolved = resolve_overview_paths(overview, package_dir) or overview
+    pages = resolved.get("pages") or []
+    counts = resolved.get("counts") or {}
+    fields: dict = {
+        "overview_status": str(resolved.get("status", "unknown")),
+    }
+    if resolved.get("primary_path"):
+        fields["overview_board"] = str(resolved["primary_path"])
+    if resolved.get("metadata_path"):
+        fields["overview_metadata"] = str(resolved["metadata_path"])
+    page_entries = [
+        {
+            "page_index": p.get("page_index"),
+            "page_count": p.get("page_count", len(pages)),
+            "path": p.get("path"),
+            "planned_start_seconds": p.get("planned_start_seconds"),
+            "planned_end_seconds": p.get("planned_end_seconds"),
+            "frame_count": p.get("frame_count"),
+        }
+        for p in pages
+        if isinstance(p, dict) and p.get("path")
+    ]
+    if page_entries:
+        fields["overview_pages_json"] = json.dumps(page_entries, ensure_ascii=False)
+    fields["overview_summary"] = (
+        f"status={fields['overview_status']} planned={counts.get('planned', 0)} "
+        f"mapped={counts.get('mapped', 0)} pages={len(page_entries)}"
+    )
+    return fields
 
 
 def _ocr_items_from_lines(ocr_terms: str) -> list[dict]:
@@ -1224,12 +1320,19 @@ def _save_pipeline_analysis(store: AssetStore, archive: dict, input_ref: str, vi
         analysis["ocr"]["status"] = "complete"
         analysis["capabilities"]["ocr"]["status"] = "complete"
     analysis["shots"] = shots or {"status": "not_run", "items": []}
+    overview_result = getattr(args, "overview_result", None)
+    if isinstance(overview_result, dict):
+        analysis["overview"] = copy.deepcopy(overview_result)
+    frame_board_rel = (
+        (overview_result.get("primary_relative_path") if isinstance(overview_result, dict) else None)
+        or _existing_frame_board(archive)
+    )
     analysis["content_hints"] = compute_content_hints(
         shots=analysis["shots"],
         segments=segments,
         ocr_items=merged_ocr,
         duration_seconds=video_metadata.get("duration_seconds"),
-        frame_board=_existing_frame_board(archive),
+        frame_board=frame_board_rel,
     )
     analysis["music"] = music or {"status":"not_run", "experimental":True}
     transcription_state = getattr(args, 'transcription_state', None)
@@ -1283,12 +1386,102 @@ def analyze_audio_isolated(media_path: str, shot_items: list[dict], package_dir=
                          genre_threshold=genre_threshold, genre_top_k=genre_top_k,
                          progress=emit_progress)
 
+def _is_temp_test_library_under_real_home(library_root: str | Path) -> bool:
+    if os.environ.get("REELPACK_CONFIG_DIR") or os.environ.get("XDG_CONFIG_HOME"):
+        return False
+    home_str = str(Path.home().resolve())
+    if home_str.startswith(("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")):
+        return False
+    lib_str = str(Path(library_root).expanduser().resolve())
+    return lib_str.startswith(("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"))
+
+
+def _wait_for_active_asset_lock(store: AssetStore, asset_id: str, timeout_seconds: float | None = None) -> bool:
+    """Wait until an active AssetAttempt releases .locks/<asset_id>.lock."""
+    import fcntl
+    if timeout_seconds is None:
+        try:
+            timeout_seconds = float(os.environ.get("REELPACK_LOCK_WAIT_SECONDS", "300"))
+        except ValueError:
+            timeout_seconds = 300.0
+    lock_path = Path(store.root) / ".locks" / f"{asset_id}.lock"
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    while time.monotonic() <= deadline:
+        if not lock_path.exists():
+            return True
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                pass
+        finally:
+            os.close(fd)
+        time.sleep(0.05)
+    return False
+
+
+def _register_requested_source(args, asset_id: str, library_root: str | Path) -> dict | None:
+    source_url = getattr(args, "source_url", None)
+    if not source_url:
+        return None
+    from library_registry import register_source_url
+    return register_source_url(
+        source_url,
+        asset_id,
+        library_root,
+        aliases=getattr(args, "source_alias", None) or [],
+        title=getattr(args, "source_title", None),
+        platform=getattr(args, "source_platform", None),
+        refresh=bool(getattr(args, "refresh_source", False)),
+    )
+
+
+def _emit_cached_reuse(store: AssetStore, asset_id: str, video_path: str, args, *,
+                       content_sha256: str, reuse_reason: str, waited: bool = False) -> None:
+    cached = store.get_asset(asset_id)
+    previous = cached.get("analysis")
+    package_dir = Path(store.packages_dir) / asset_id
+    overview_state = _ensure_package_overview(
+        store,
+        asset_id,
+        media_path=cached["media"].get("local_path") or video_path,
+    )
+    source_reg = _register_requested_source(args, asset_id, store.root)
+    if overview_state.get("backfilled"):
+        emit_progress("cache", 100, f"已找回之前结果（{reuse_reason}）；复用原分析并补齐 1 FPS 总览")
+    else:
+        emit_progress("cache", 100, f"已找回之前结果（{reuse_reason}）；复用原包，不重复分析")
+    analysis = annotate_analysis(previous)
+    cache_output = {
+        "asset_id": asset_id,
+        "content_sha256": content_sha256,
+        "library_root": str(store.root),
+        "markdown": str(package_dir / "analysis.md"),
+        "analysis": str(package_dir / "analysis.json"),
+        "package": str(package_dir),
+        "video": cached["media"].get("local_path") or video_path,
+        "cached": True,
+        "reuse": f"cached: true ({reuse_reason})",
+        "reuse_reason": reuse_reason,
+        "waited_for_active_writer": waited,
+        "capability_summary": summary_json(analysis),
+        "overview_reused": bool(overview_state.get("reused")),
+        "overview_backfilled": bool(overview_state.get("backfilled")),
+    }
+    if source_reg is not None:
+        cache_output["source_registration_status"] = str(source_reg.get("status", "unknown"))
+    cache_output.update(_overview_output_fields(overview_state, package_dir))
+    emit_complete(cache_output)
+
+
 # ── Main Pipeline ──
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Reelpack Core Pipeline")
     parser.add_argument("--input", required=True, help="本地视频文件路径（.mp4/.mov/.mkv）")
-    parser.add_argument("--output-dir", default="~/Downloads/Reelpack", help="输出目录")
+    parser.add_argument("--output-dir", default=None, help="输出目录（默认按持久配置或 ~/Downloads/Reelpack 解析）")
     parser.add_argument("--model", default="large", choices=["small", "large"], help="Whisper 模型：small 或 large，默认 large（large-v3）")
     parser.add_argument("--language", default="auto", help="转录语言代码（默认 auto 自动识别，例如 ja/en/ko/zh）")
     parser.add_argument("--vision-model", default="internvl3.5:4b", help="视觉模型 (Ollama tag, 默认 internvl3.5:4b)")
@@ -1309,9 +1502,21 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true", help="即使运行签名相同也重新分析；覆盖同一资产的分析结果，保留原媒体")
     parser.add_argument("--cloud", action="store_true", help="使用云端 API (需要 OPENAI_API_KEY)")
     parser.add_argument("--pdf", action="store_true", help="同时输出 PDF")
-    parser.add_argument("--library-root", default=None, help="资产库根目录（默认 output-dir/library）")
+    parser.add_argument("--library-root", default=None, help="资产库根目录（默认按持久配置或 output-dir/library）")
+    parser.add_argument("--source-url", default=None, help="显式登记该本地文件对应的规范化来源 URL（自动剥离鉴权/私密参数）")
+    parser.add_argument("--source-alias", action="append", default=[], help="可选的附加来源 URL 别名（可重复指定）")
+    parser.add_argument("--source-title", default=None, help="可选的来源标题元数据")
+    parser.add_argument("--source-platform", default=None, help="可选的来源平台名称")
+    parser.add_argument("--refresh-source", action="store_true", help="来源 URL 对应内容变更时显式刷新绑定并保留旧历史")
+    parser.add_argument("--isolate", action="store_true", help="跳过跨库已有结果复用，在当前指定的输出/库目录独立归档与分析")
     args = parser.parse_args(argv)
-    args.library_root = args.library_root or str(Path(args.output_dir).expanduser() / "library")
+    from library_registry import lookup_by_sha256, resolve_default_paths, touch_library
+    resolved_paths = resolve_default_paths(
+        explicit_output_dir=args.output_dir,
+        explicit_library_root=args.library_root,
+    )
+    args.output_dir = resolved_paths["output_root"]
+    args.library_root = resolved_paths["library_root"]
     if args.cloud:
         if args.summary_backend == "none": args.summary_backend = "cloud"
         if args.correction_backend == "none": args.correction_backend = "cloud"
@@ -1342,31 +1547,86 @@ def main(argv=None):
         video_path = resolve_input(args.input)
 
         # Archive identity and request signature are checked before any costly stage.
+        content_sha256 = sha256_file(video_path)
+        args.run_signature = run_signature(content_sha256, args)
+
+        # Cross-library exact SHA-256 discovery before creating a duplicate package in another dir.
+        if not args.isolate and not args.force:
+            discovered = lookup_by_sha256(
+                content_sha256,
+                extra_library_roots=[args.library_root],
+                run_signature_obj=args.run_signature,
+            )
+            if discovered.get("found") and discovered.get("reusable"):
+                found_lib = Path(discovered["library_root"]).resolve()
+                target_lib = Path(args.library_root).expanduser().resolve()
+                reason = (
+                    "matched_content_sha256_in_current_library"
+                    if found_lib == target_lib
+                    else f"matched_content_sha256_in_registered_library:{found_lib}"
+                )
+                found_store = AssetStore(found_lib)
+                _emit_cached_reuse(
+                    found_store,
+                    discovered["asset_id"],
+                    video_path,
+                    args,
+                    content_sha256=content_sha256,
+                    reuse_reason=reason,
+                )
+                return
+
         store = AssetStore(args.library_root)
-        args.run_signature = run_signature(sha256_file(video_path), args)
         archive = store.import_file(video_path, run_signature=args.run_signature, force=args.force)
         cached = store.get_asset(archive["asset_id"])
         previous = cached.get("analysis")
         package_dir = Path(archive["package_dir"])
         if archive["analysis_complete"]:
-            emit_progress("cache", 100, "运行签名一致，复用转录/镜头/OCR；可选缺项可只补音频")
-            analysis = annotate_analysis(previous)
-            emit_complete({
-                "asset_id": archive["asset_id"],
-                "markdown": str(package_dir / "analysis.md"),
-                "analysis": str(package_dir / "analysis.json"),
-                "package": str(package_dir),
-                "video": cached["media"].get("local_path") or video_path,
-                "cached": True, "reuse": "cached: true", "capability_summary": summary_json(analysis),
-            })
+            _emit_cached_reuse(
+                store,
+                archive["asset_id"],
+                video_path,
+                args,
+                content_sha256=content_sha256,
+                reuse_reason="matched_content_sha256_in_current_library",
+            )
             return
         if previous:
             reason = "要求 --force" if args.force else "签名不一致或必需能力缺失"
             emit_progress("cache", 5, f"{reason}：重新分析，覆盖同一资产的分析/文稿，归档原片保持不变")
 
         from asset_attempt import AssetAttempt
-        attempt = AssetAttempt(store, archive)
-        attempt.__enter__()
+        while True:
+            attempt = AssetAttempt(store, archive)
+            try:
+                attempt.__enter__()
+                break
+            except RuntimeError as lock_err:
+                if "already active" not in str(lock_err):
+                    raise
+                attempt = None
+                emit_progress("lock", 2, f"同一资产 {archive['asset_id']} 正在由另一进程处理，等待其完成后复用结果...")
+                if not _wait_for_active_asset_lock(store, archive["asset_id"]):
+                    raise RuntimeError(
+                        f"同一资产 {archive['asset_id']} 的活动写入任务等待超时；请稍后重试或查询已有结果。"
+                    ) from lock_err
+                # Re-check if the concurrent writer completed a reusable analysis.
+                refreshed = store.get_asset(archive["asset_id"])
+                refreshed_analysis = refreshed.get("analysis")
+                from pipeline_state import reusable as _reusable
+                if not args.force and _reusable(refreshed_analysis, args.run_signature):
+                    _emit_cached_reuse(
+                        store,
+                        archive["asset_id"],
+                        video_path,
+                        args,
+                        content_sha256=content_sha256,
+                        reuse_reason="reused_after_concurrent_run",
+                        waited=True,
+                    )
+                    return
+                # Previous active writer failed or produced a non-matching run; retry acquiring lock.
+                archive = store.import_file(video_path, run_signature=args.run_signature, force=args.force)
         package_dir = attempt.package_dir
         archive = {**archive, 'package_dir': str(package_dir)}
         segments, transcription_info, raw_transcript, corrected = [], {}, '', ''
@@ -1400,9 +1660,11 @@ def main(argv=None):
             args.transcription_state = {'status': 'not_run', 'outcome': 'no_audio_track', 'reason': 'no_audio_track',
                 'impact': '媒体无音轨，未运行语音识别；镜头和画面文字仍可分析。',
                 'remedy': '需要转录时提供有音轨的本地文件，无需重试此音轨缺失。'}
-        # 2c. Analyze video structure before OCR. This is independent of Whisper.
+        # 2c. Analyze video structure and default 1 FPS overview independently of shots/OCR.
         is_video = has_video_track(video_path)
         if is_video:
+            emit_progress("overview", 12, "正在生成默认 1 FPS 全片总览帧板（独立于镜头切点）...")
+            args.overview_result = _build_package_overview(video_path, Path(archive["package_dir"]))
             emit_progress("shots", 20, "正在检测镜头切点并生成代表帧...")
             shots, evidence = detect_shots(video_path, Path(archive["package_dir"]))
             shots, evidence = copy.deepcopy(shots), copy.deepcopy(evidence)
@@ -1566,7 +1828,8 @@ def main(argv=None):
         has_audio = bool(segments)
         ocr_display = prepared_analysis['ocr']
         md_path = output_markdown(summary, corrected, video_path, str(package_dir / 'readable'), has_audio,
-                                  original=raw_transcript, rewrite=args.rewrite_result, ocr=ocr_display)
+                                  original=raw_transcript, rewrite=args.rewrite_result, ocr=ocr_display,
+                                  overview=getattr(args, 'overview_result', None))
         readable_name = Path(md_path).name
         analysis = checkpoint('complete', 'complete')
         promoted = attempt.promote()
@@ -1588,11 +1851,20 @@ def main(argv=None):
         output = {
             "markdown": md_path,
             "asset_id": archive["asset_id"],
+            "content_sha256": content_sha256,
+            "library_root": str(store.root),
             "analysis": str(Path(archive["package_dir"]) / "analysis.json"),
             "package": archive["package_dir"],
-            "cached": False, "reuse": "cached: false", "capability_summary": summary_json(analysis),
+            "cached": False, "reuse": "cached: false", "reuse_reason": "fresh_analysis",
+            "capability_summary": summary_json(analysis),
             "execution_status": "complete", "transcript_outcome": analysis['transcript'].get('outcome', ''),
         }
+        if not _is_temp_test_library_under_real_home(store.root):
+            touch_library(store.root, output_root=args.output_dir)
+        source_reg = _register_requested_source(args, archive["asset_id"], store.root)
+        if source_reg is not None:
+            output["source_registration_status"] = str(source_reg.get("status", "unknown"))
+        output.update(_overview_output_fields(getattr(args, 'overview_result', None), package_dir))
 
         if args.pdf:
             emit_progress("output", 98, "正在生成 PDF...")

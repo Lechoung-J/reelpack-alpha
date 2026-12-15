@@ -7,17 +7,26 @@ struct ReelpackCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "reelpack-cli",
         abstract: "Reelpack：分析本地视频并转写为 MD/PDF",
-        version: "0.2.2"
+        version: "0.2.3"
     )
 
     @Argument(help: "可读取的本地视频文件路径（支持 ~；--runtime-check 时无需输入）")
     var input: String?
 
-    @Option(name: .shortAndLong, help: "输出目录")
-    var outputDir: String = "~/Downloads/Reelpack"
+    @Option(name: .shortAndLong, help: "输出目录（未指定时按持久配置或 ~/Downloads/Reelpack 解析）")
+    var outputDir: String?
 
-    @Option(help: "资产库目录；默认位于输出目录下的 library")
+    @Option(help: "资产库目录；默认按持久配置或输出目录下的 library 解析")
     var libraryRoot: String?
+
+    @Option(help: "显式登记该本地文件对应的规范化来源 URL（自动剥离鉴权/私密参数）")
+    var sourceUrl: String?
+
+    @Flag(help: "来源 URL 对应内容变更时显式刷新绑定并保留历史")
+    var refreshSource: Bool = false
+
+    @Flag(help: "跳过跨库已有结果复用，在当前指定的输出/库目录独立归档与分析")
+    var isolate: Bool = false
 
     @Option(help: "转录语言代码，默认 auto 自动识别；例如 ja、en、ko、zh")
     var language: String = "auto"
@@ -76,8 +85,62 @@ struct ReelpackCLI: AsyncParsableCommand {
     @Flag(name: .shortAndLong, help: "同时输出 PDF")
     var pdf: Bool = false
 
+    private static func loadRegistryDefaults() -> (output: String?, library: String?) {
+        let env = ProcessInfo.processInfo.environment
+        let configDir: URL
+        if let explicit = env["REELPACK_CONFIG_DIR"], !explicit.isEmpty {
+            configDir = URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath, isDirectory: true)
+        } else if let xdg = env["XDG_CONFIG_HOME"], !xdg.isEmpty {
+            configDir = URL(fileURLWithPath: (xdg as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("reelpack", isDirectory: true)
+        } else {
+            configDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".config/reelpack", isDirectory: true)
+        }
+        let registryURL = configDir.appendingPathComponent("registry.json")
+        guard let data = try? Data(contentsOf: registryURL),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, nil)
+        }
+        return (object["default_output_root"] as? String, object["default_library_root"] as? String)
+    }
+
+    private mutating func resolveOutputAndLibrary() {
+        let env = ProcessInfo.processInfo.environment
+        let reg = Self.loadRegistryDefaults()
+        let explicitOutput = outputDir
+        let explicitLibrary = libraryRoot
+
+        let resolvedOutput: String
+        if let explicitOutput, !explicitOutput.isEmpty {
+            resolvedOutput = URL(fileURLWithPath: (explicitOutput as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else if let envOut = env["REELPACK_OUTPUT_ROOT"], !envOut.isEmpty {
+            resolvedOutput = URL(fileURLWithPath: (envOut as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else if let regOut = reg.output, !regOut.isEmpty {
+            resolvedOutput = URL(fileURLWithPath: (regOut as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else {
+            resolvedOutput = URL(fileURLWithPath: ("~/Downloads/Reelpack" as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        }
+        outputDir = resolvedOutput
+
+        if let explicitLibrary, !explicitLibrary.isEmpty {
+            libraryRoot = URL(fileURLWithPath: (explicitLibrary as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else if let explicitOutput, !explicitOutput.isEmpty {
+            libraryRoot = URL(fileURLWithPath: resolvedOutput, isDirectory: true).appendingPathComponent("library").path
+        } else if let envLib = env["REELPACK_LIBRARY_ROOT"], !envLib.isEmpty {
+            libraryRoot = URL(fileURLWithPath: (envLib as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else if let regLib = reg.library, !regLib.isEmpty {
+            libraryRoot = URL(fileURLWithPath: (regLib as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+        } else {
+            libraryRoot = URL(fileURLWithPath: resolvedOutput, isDirectory: true).appendingPathComponent("library").path
+        }
+    }
+
     mutating func validate() throws {
-        if runtimeCheck { return }
+        if runtimeCheck {
+            resolveOutputAndLibrary()
+            return
+        }
         guard ["small", "large"].contains(model) else {
             throw ValidationError("--model must be small or large (allowed: small|large).")
         }
@@ -105,13 +168,7 @@ struct ReelpackCLI: AsyncParsableCommand {
             throw ValidationError("找不到可读取的本地视频文件，请检查文件路径。")
         }
         input = path
-        outputDir = URL(fileURLWithPath: (outputDir as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
-        if let libraryRoot {
-            self.libraryRoot = URL(fileURLWithPath: (libraryRoot as NSString).expandingTildeInPath,
-                                   isDirectory: true).standardizedFileURL.path
-        } else {
-            libraryRoot = URL(fileURLWithPath: outputDir, isDirectory: true).appendingPathComponent("library").path
-        }
+        resolveOutputAndLibrary()
     }
 
     mutating func run() async throws {
@@ -125,31 +182,31 @@ struct ReelpackCLI: AsyncParsableCommand {
         }
         if runtimeCheck {
             var environment = ProcessInfo.processInfo.environment
-            environment["REELPACK_OUTPUT_ROOT"] = outputDir
+            if let outputDir { environment["REELPACK_OUTPUT_ROOT"] = outputDir }
             if let libraryRoot { environment["REELPACK_LIBRARY_ROOT"] = libraryRoot }
             let configuration = RuntimeConfiguration.resolve(environment: environment)
             let report = RuntimeDiagnostics.check(configuration: configuration)
             let encoded = try JSONEncoder().encode(report)
             var object = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
-            object["cli_version"] = "0.2.2"
+            object["cli_version"] = "0.2.3"
             if let resources = configuration.paths.resourcesRoot,
                let data = try? Data(contentsOf: resources.appendingPathComponent("release-info.json")),
                let build = try? JSONSerialization.jsonObject(with: data) {
                 object["build"] = build
             } else {
-                object["build"] = ["version": "0.2.2", "source_commit": "unknown"]
+                object["build"] = ["version": "0.2.3", "source_commit": "unknown"]
             }
             let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             FileHandle.standardOutput.write(data)
             FileHandle.standardOutput.write(Data("\n".utf8))
             throw ExitCode(report.exitCode)
         }
-        guard let input, let libraryRoot else { throw ValidationError("请输入本地视频文件路径。") }
+        guard let input, let outputDir, let libraryRoot else { throw ValidationError("请输入本地视频文件路径。") }
         let runtime = RuntimeConfiguration.resolve()
         try runtime.validateForLaunch()
         let runner = ProcessRunner()
 
-        print("Reelpack CLI v0.2.2")
+        print("Reelpack CLI v0.2.3")
         print("输入: \(input)")
         print("资产库: \(libraryRoot)")
         print("转录: faster-whisper \(model)；OCR: \(ocrBackend)；画像: \(profile)；基础音频: librosa")
@@ -187,6 +244,10 @@ struct ReelpackCLI: AsyncParsableCommand {
                     force ? "--force" : "",
                     cloud ? "--cloud" : "",
                     pdf ? "--pdf" : "",
+                    sourceUrl != nil ? "--source-url" : "",
+                    sourceUrl ?? "",
+                    refreshSource ? "--refresh-source" : "",
+                    isolate ? "--isolate" : "",
                 ].filter { !$0.isEmpty }
             )
         // run() registers a fresh generation and resets its cancellation flag.
@@ -221,6 +282,24 @@ struct ReelpackCLI: AsyncParsableCommand {
             for line in CapabilitySummary.lines(from: output["capability_summary"]) { print(line) }
             if !outcome.issues.isEmpty { print("⚠️ 已保存结果；处理中有 \(outcome.issues.count) 条阶段提示，请核对能力状态。") }
             if let reuse = output["reuse"] { print("♻️ \(reuse)") }
+            if let library = output["library_root"] { print("📚 资产库: \(library)") }
+            if let sha = output["content_sha256"] { print("🔑 SHA-256: \(sha)") }
+            if let overviewSummary = output["overview_summary"] { print("🎞️ 全片总览 (1 FPS): \(overviewSummary)") }
+            if let overviewBoard = output["overview_board"] { print("🖼️ 总览拼板: \(overviewBoard)") }
+            if let overviewMeta = output["overview_metadata"] { print("🧭 总览元数据: \(overviewMeta)") }
+            if let pagesJSON = output["overview_pages_json"],
+               let data = pagesJSON.data(using: .utf8),
+               let pages = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+               !pages.isEmpty {
+                for page in pages {
+                    let idx = page["page_index"] as? Int ?? 0
+                    let total = page["page_count"] as? Int ?? pages.count
+                    let path = page["path"] as? String ?? ""
+                    let start = page["planned_start_seconds"].map { "\($0)" } ?? "?"
+                    let end = page["planned_end_seconds"].map { "\($0)" } ?? "?"
+                    print("   - 第 \(idx)/\(total) 页 (\(start)s–\(end)s): \(path)")
+                }
+            }
             if let md = output["markdown"] { print("📄 Markdown: \(md)") }
             if let pdf = output["pdf"] { print("📄 PDF: \(pdf)") }
             if let video = output["video"] { print("🎬 视频: \(video)") }

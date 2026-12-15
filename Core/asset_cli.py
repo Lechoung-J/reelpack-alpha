@@ -78,17 +78,18 @@ def build_parser() -> argparse.ArgumentParser:
     frames_cmd.add_argument("--end", type=float)
     frames_cmd.add_argument("--view", choices=["overview", "detail"], default="overview")
     frames_cmd.add_argument("--timestamp", type=float)
-    frames_cmd.add_argument("--full-res", action="store_true", help="detail 视图优先从归档原片按需抽取全分辨率帧")
+    frames_cmd.add_argument("--interval", type=float, help="按显式时间间隔（如 0.1 / 0.25 秒）从归档原片加密取帧（只读，不修改分析）")
+    frames_cmd.add_argument("--full-res", action="store_true", help="detail 或加密视图优先从归档原片按需抽取全分辨率帧")
     frames_cmd.add_argument("--grid", type=int, choices=[9, 12], default=9)
     summary_cmd = sub.add_parser("set-summary", help="下游 Agent 回写摘要（不调用模型）")
     summary_cmd.add_argument("asset_id")
     summary_cmd.add_argument("--text", required=True)
 
-    enrich_cmd = sub.add_parser("enrich", aliases=["backfill"], help="仅离线补 OCR/摘要；不重转录")
+    enrich_cmd = sub.add_parser("enrich", aliases=["backfill"], help="仅离线补音频/总览/OCR/摘要；不重转录")
     enrich_cmd.add_argument("asset_id")
-    enrich_cmd.add_argument("--only", choices=["audio", "ocr", "summary"])
+    enrich_cmd.add_argument("--only", choices=["audio", "overview", "ocr", "summary"])
     enrich_cmd.add_argument("--music-backend", choices=["librosa", "panns"], default=None)
-    enrich_cmd.add_argument("--redraw-board", action="store_true", help="根据已存 JSON 重绘音频图，不解码媒体")
+    enrich_cmd.add_argument("--redraw-board", action="store_true", help="根据已存 JSON 重绘音频图，或强制重绘总览板")
     review_cmd = sub.add_parser("review", help="只读存疑段音频/前后帧/OCR 回查")
     review_cmd.add_argument("asset_id")
     review_cmd.add_argument("--start", type=float, required=True)
@@ -97,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     review_cmd.add_argument("--padding", type=float, default=1.5)
     review_cmd.add_argument("--interval", type=float, default=0.5)
     review_cmd.add_argument("--frames", type=int, help="前后各 N 个采样帧，覆盖 padding=N*interval")
+    review_cmd.add_argument("--no-ocr", action="store_true", help="跳过 OCR，仅提取音频与加密帧")
 
     motion_cmd = sub.add_parser(
         "motion", help="只读测量显式时间范围的画面运动；--save 保存不可变引擎测量补充文档")
@@ -225,7 +227,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.shot and (args.start is not None or args.end is not None):
                 raise ValueError("--shot 与时间范围不能同时指定")
             _json(frame_board(store, args.asset_id, view=args.view, shot=args.shot,
-                              start=args.start, end=args.end, timestamp=args.timestamp, grid=args.grid, full_res=args.full_res))
+                              start=args.start, end=args.end, timestamp=args.timestamp,
+                              grid=args.grid, full_res=args.full_res, interval=args.interval))
         elif args.command == "set-summary":
             _json(store.set_summary(args.asset_id, args.text))
         elif args.command in {"enrich", "backfill"}:
@@ -236,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "review":
             from asset_enrich import review
             result = review(store, args.asset_id, args.start, args.end, args.output,
-                            args.padding, args.interval, args.frames)
+                            args.padding, args.interval, args.frames, skip_ocr=args.no_ocr)
             _json(result)
             print((Path(args.output).expanduser() / "review.txt").read_text(encoding="utf-8"), file=sys.stderr)
         elif args.command == "validate":

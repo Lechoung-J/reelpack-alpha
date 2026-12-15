@@ -108,6 +108,22 @@ class LocalPipelineTests(unittest.TestCase):
         self.audio_track = guards.enter_context(patch.object(core, 'probe_audio_track', return_value={'status': 'complete', 'present': True}))
         self.preflight = guards.enter_context(patch.object(core, 'check_transcription_model'))
         self.video = guards.enter_context(patch.object(core, 'has_video_track', return_value=True))
+        self.overview = guards.enter_context(patch.object(core, '_build_package_overview', return_value={
+            'status': 'complete', 'overview_version': '1fps-v1',
+            'metadata_relative_path': 'assets/overview/overview.json',
+            'primary_relative_path': 'assets/overview/overview-board.jpg',
+            'whole_video_board': {'relative_path': 'assets/overview/overview-board.jpg', 'frame_count': 10, 'grid': {'count': 10}},
+            'pages': [{'page_index': 1, 'page_count': 1, 'relative_path': 'assets/overview/overview-board.jpg',
+                       'frame_index_start': 0, 'frame_index_end': 9, 'frame_count': 10,
+                       'planned_start_seconds': 0.0, 'planned_end_seconds': 9.0, 'grid': {'count': 10}}],
+            'sampling': {'mode': 'interval', 'interval_seconds': 1.0, 'independent_of_shots': True, 'visual_deduplication': False},
+            'counts': {'planned': 10, 'decoded_unique': 10, 'mapped': 10, 'reused_source_frames': 0, 'missing': 0, 'failed': 0, 'packaged': 10, 'in_boards': 10},
+            'gaps': [],
+        }))
+        self.ensure_overview = guards.enter_context(patch.object(core, '_ensure_package_overview', return_value={
+            'status': 'complete', 'overview_version': '1fps-v1', 'reused': True, 'backfilled': False,
+            'counts': {'planned': 10, 'mapped': 10}, 'pages': [],
+        }))
         self.shots = guards.enter_context(patch.object(core, 'detect_shots', return_value=(
             {'status': 'complete', 'backend': 'synthetic-shot-stub', 'items': []},
             [{'evidence_id': 'shot_proxy', 'kind': 'image', 'timestamp': 0,

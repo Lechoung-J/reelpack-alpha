@@ -61,13 +61,21 @@ class GlobalBoardTests(unittest.TestCase):
         with Image.open(path) as image:
             self.assertEqual(image.size, (4 * 320, 4 * (180 + 18)))
 
-    def test_frame_count_is_clamped_to_twelve_through_twenty_four(self):
+    def test_explicit_frames_is_uncapped_and_default_is_one_fps(self):
+        default_board = build_global_board(self.video, Path(self.temp.name) / 'default_1fps.jpg')
+        self.assertEqual(default_board['status'], 'complete', default_board.get('reason'))
+        self.assertEqual(default_board['sampling']['mode'], 'interval')
+        self.assertEqual(default_board['sampling']['interval_seconds'], 1.0)
+        self.assertEqual(default_board['counts']['planned'], 30)
+        self.assertEqual(default_board['counts']['mapped'], 30)
+        self.assertEqual(len(default_board['frames']), 30)
+
         low = build_global_board(self.video, Path(self.temp.name) / 'low.jpg', frames=4)
-        high = build_global_board(self.video, Path(self.temp.name) / 'high.jpg', frames=99)
+        high = build_global_board(self.video, Path(self.temp.name) / 'high.jpg', frames=30)
         self.assertEqual(low['status'], 'complete', low.get('reason'))
         self.assertEqual(high['status'], 'complete', high.get('reason'))
-        self.assertEqual(low['grid']['count'], 12)
-        self.assertEqual(high['grid']['count'], 24)
+        self.assertEqual(low['grid']['count'], 4)
+        self.assertEqual(high['grid']['count'], 30)
 
     def test_missing_media_returns_failed_without_raising(self):
         out = Path(self.temp.name) / 'missing-board.jpg'

@@ -24,7 +24,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 ENVIRONMENTS = {
     '.venv': ('requirements-arm64.txt', ('faster_whisper', 'cv2', 'numpy', 'PIL', 'requests')),
     '.venv-audio': ('requirements-audio.txt', ('librosa', 'soundfile', 'pyloudnorm')),
@@ -145,10 +145,14 @@ def unpack_verified(archive, expected, stage):
     return package
 
 
-def verify_package(package):
+def verify_package(package, expected_version=VERSION):
     manifest = read_json(package / 'manifest.json')
+    pkg_version = manifest.get('version')
+    version_ok = (pkg_version == expected_version) if expected_version is not None else (
+        isinstance(pkg_version, str) and bool(re.fullmatch(r'\d+\.\d+\.\d+', pkg_version))
+    )
     if (manifest.get('schema_version') != 1 or manifest.get('product') != 'Reelpack CLI' or
-        manifest.get('version') != VERSION or manifest.get('architecture') != 'arm64'):
+        not version_ok or manifest.get('architecture') != 'arm64'):
         raise ValueError('unsupported CLI manifest')
     files = manifest.get('files')
     required = {'bin/reelpack-cli', 'Tools/macos_ocr/macos_ocr', 'Core/core.py', 'Core/agent_entry.py',
@@ -176,7 +180,7 @@ def verify_package(package):
     for key, value in info.items():
         if manifest.get(key) != value:
             raise ValueError('release info and manifest disagree: ' + key)
-    if (package / 'VERSION').read_text().strip() != VERSION:
+    if (package / 'VERSION').read_text().strip() != pkg_version:
         raise ValueError('VERSION and manifest disagree')
     return manifest
 
@@ -319,7 +323,7 @@ def register(home, prefix, runtime, no_register):
             print('Custom command preserved: ' + str(exc))
         canonical = (prefix / 'current/SKILL.md').read_bytes()
         front = ('---\nname: reelpack\ndescription: Analyze local videos into transcripts, OCR, shots, audio timing and evidence frames.\n---\n\n'
-                 + '## Installed standalone CLI 0.2.2\n\nUse this absolute command:\n\n```bash\n'
+                 + f'## Installed standalone CLI {VERSION}\n\nUse this absolute command:\n\n```bash\n'
                  + shlex.quote(str(launcher)) + ' "<local video file>" --output-dir ~/Reelpack\n```\n\n').encode()
         native = front + canonical
         for detectors, relative in [(('.dsh',), '.dsh/skills/reelpack'), (('.claude',), '.claude/skills/reelpack'),
@@ -374,10 +378,10 @@ def install_lock(prefix):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--archive', type=Path, help='Local Reelpack-CLI-0.2.2-arm64.zip')
+    parser.add_argument('--archive', type=Path, help='Local Reelpack-CLI-0.2.3-arm64.zip')
     parser.add_argument('--sha256', help='Trusted external SHA256 or matching checksum file')
-    parser.add_argument('--public-release', action='store_true', help='Download official public 0.2.2 CLI ZIP and checksum')
-    parser.add_argument('--version', choices=['0.2.2', 'v0.2.2'], default='0.2.2')
+    parser.add_argument('--public-release', action='store_true', help='Download official public 0.2.3 CLI ZIP and checksum')
+    parser.add_argument('--version', choices=['0.2.3', 'v0.2.3'], default='0.2.3')
     parser.add_argument('--prefix', type=Path, default=Path.home() / '.local/share/reelpack-cli')
     parser.add_argument('--runtime-root', type=Path, help='Separate managed CLI runtime; never the App runtime')
     parser.add_argument('--existing-runtime', type=Path, help='Read-only Python 3.12 runtime; check all five environments, install no dependencies')
@@ -422,7 +426,7 @@ def main():
             if os.path.lexists(current):
                 if not current.is_symlink() or current.readlink().parts[:1] != ('versions',) or len(current.readlink().parts) != 2:
                     raise ValueError('nonmanaged current entry preserved; choose a new --prefix')
-                verify_package(current.resolve())
+                verify_package(current.resolve(), expected_version=None)
                 active_record = read_json(prefix / 'installs' / (current.readlink().name + '.json'))
                 if active_record.get('manifest_sha256') != digest(current.resolve() / 'manifest.json'):
                     raise ValueError('active installation ownership mismatch')
@@ -434,10 +438,10 @@ def main():
             versions = safe_path(prefix / 'versions')
             versions.mkdir(exist_ok=True)
             if args.rollback:
-                if not re.fullmatch(r'0\.2\.2-[0-9a-f]{64}', args.rollback):
+                if not re.fullmatch(r'\d+\.\d+\.\d+-[0-9a-f]{64}', args.rollback):
                     raise ValueError('use the exact preserved versions/ directory basename')
                 package = safe_path(versions / args.rollback)
-                verify_package(package)
+                verify_package(package, expected_version=None)
                 record = read_json(prefix / 'installs' / (args.rollback + '.json'))
                 if record.get('manifest_sha256') != digest(package / 'manifest.json'):
                     raise ValueError('rollback ownership mismatch')

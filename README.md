@@ -106,7 +106,7 @@ No more dragging the timeline hunting for the moment — you get one, two, three
 
 > Case: a twenty-minute editing tutorial. What you end up with isn't "watched it" — it's a step list with timecodes.
 
-For interviews and podcasts, your Agent can associate voices with people using screenshot evidence, then request extra frames or a short review when evidence is missing. Explicit motion queries provide image-plane evidence; add `--save` to preserve a measurement, or use `annotate` to save an attributed Agent interpretation. These features require the [standalone 0.2.2 CLI](docs/cli-install.md); see the [CLI release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.2). The downloadable App remains 0.2.0.
+For interviews and podcasts, your Agent can associate voices with people using screenshot evidence, then request extra frames (including 0.1s/0.25s sub-second inspection) or a short review when evidence is missing. Default analysis and `preview` now generate 1 FPS whole-video overview boards with pagination, and `lookup` / `library` / `register-source` provide cross-session discovery and exact SHA-256 deduplication across registered libraries. Explicit motion queries provide image-plane evidence; add `--save` to preserve a measurement, or use `annotate` to save an attributed Agent interpretation. These features require the [standalone 0.2.3 CLI](docs/cli-install.md); see the [CLI release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.3). The downloadable App remains 0.2.0.
 
 ---
 
@@ -126,7 +126,7 @@ For interviews and podcasts, your Agent can associate voices with people using s
 
 Copy it to your Agent (Claude Code, Codex, Cursor, DeepSeek Harness, …). It will download the package, verify the checksums, and install — it never pipes the download straight into a shell.
 
-The downloadable **App 0.2.0 is now Developer ID signed and Apple-notarized**, with its ticket stapled. Download the ZIP, checksums and manifest together from the [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0). Existing installs use `--replace-app` for a backed-up replacement. The standalone CLI remains 0.2.2.
+The downloadable **App 0.2.0 is now Developer ID signed and Apple-notarized**, with its ticket stapled. Download the ZIP, checksums and manifest together from the [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0). Existing installs use `--replace-app` for a backed-up replacement. The standalone CLI is 0.2.3.
 
 ### Three tiers (you pick during install)
 

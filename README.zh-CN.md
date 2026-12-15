@@ -104,7 +104,7 @@ Reelpack 不想再做"一段 AI 摘要"——那还是隔着一层。
 
 > 案例：一条二十分钟的剪辑教程。最后拿到的不是"看完了"，而是一份带时间点的步骤清单。
 
-访谈和播客里，Agent 可依据截图将声音与人物关联。证据不足时，可补取帧或回查短片段。显式运动查询提供画面平面证据；加 `--save` 才保存测量。Agent 也可用 `annotate` 保存注明来源的解释。这些功能需要 [standalone 0.2.2 CLI](docs/cli-install.md)，下载见 [CLI Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.2)。现有 App 仍为 0.2.0。
+访谈和播客里，Agent 可依据截图将声音与人物关联。默认分析与 `preview` 现已产出每秒一帧的全片总览拼板与分页，并支持按 0.1s/0.25s 间隔只读细看与短片段回查；`lookup` / `library` / `register-source` 提供跨会话资产发现、来源登记与完整 SHA-256 精确去重。显式运动查询提供画面平面证据；加 `--save` 才保存测量。Agent 也可用 `annotate` 保存注明来源的解释。这些功能需要 [standalone 0.2.3 CLI](docs/cli-install.md)，下载见 [CLI Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.3)。现有 App 仍为 0.2.0。
 
 ---
 
@@ -124,7 +124,7 @@ Reelpack 不想再做"一段 AI 摘要"——那还是隔着一层。
 
 复制给你的 Agent（Claude Code、Codex、Cursor、DeepSeek Harness 等），它会下载安装包、核对校验文件、再装到你的机器上——不会把下载内容直接管道执行。
 
-**App 0.2.0 已完成 Developer ID 签名与 Apple 公证，票据已附加。** 请从 [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0) 重新下载 ZIP、校验文件和清单。替换旧安装时加 `--replace-app`，安装器会先备份。独立 CLI 保持 0.2.2。
+**App 0.2.0 已完成 Developer ID 签名与 Apple 公证，票据已附加。** 请从 [App Release](https://github.com/Lechoung-J/Reelpack-release/releases/tag/v0.2.0) 重新下载 ZIP、校验文件和清单。替换旧安装时加 `--replace-app`，安装器会先备份。独立 CLI 现为 0.2.3。
 
 ### 三档（安装时会让你选）
 
